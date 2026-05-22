@@ -13,16 +13,16 @@ from src.trainer import load_data_from_db
 # DagsHub Configuration
 REPO_OWNER = os.getenv("DAGSHUB_USERNAME") 
 REPO_NAME = os.getenv("REPO_NAME")
-# Fetch token from the environment variable passed by YAML
 DAGSHUB_TOKEN = os.getenv("MLFLOW_TRACKING_PASSWORD") 
 
 def setup_dagshub():
-    """ Connects the local script to the DagsHub MLflow remote server with Auto-Auth. """
+    """ Connects the local script to the DagsHub MLflow remote server with Cross-Version Auto-Auth. """
     
     # --- FIX: Injected to bypass interactive prompt in headless CI environments ---
     if DAGSHUB_TOKEN:
+        os.environ["DAGSHUB_USER_TOKEN"] = DAGSHUB_TOKEN
         os.environ["DAGSHUB_CLIENT_TOKEN"] = DAGSHUB_TOKEN
-        print("🔑 DagsHub Token successfully injected for automated cloud auth.")
+        print("🔑 DagsHub User Token successfully injected for automated cloud auth.")
     else:
         print("⚠️ Warning: DAGSHUB_TOKEN (MLFLOW_TRACKING_PASSWORD) not discovered in env.")
 
