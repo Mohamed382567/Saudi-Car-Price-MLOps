@@ -131,4 +131,10 @@ async def start_mlops_pipeline():
     print("🏁 Pipeline execution complete!")
 
 if __name__ == "__main__":
+    # --- FIX: Universally inject the token to lock headless cloud authentication ---
+    dagshub_token = os.getenv("MLFLOW_TRACKING_PASSWORD")
+    if dagshub_token:
+        os.environ["DAGSHUB_CLIENT_TOKEN"] = dagshub_token
+        print("🔑 Globally injected DagsHub Token into environment before orchestrating pipeline.")
+
     asyncio.run(start_mlops_pipeline())
