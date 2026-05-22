@@ -77,6 +77,12 @@ def get_all_metrics(y_train_real, y_train_pred, y_test_real, y_test_pred):
 def run_trainer():
     print("🚀 Training Final Model (Notebook Architecture)...")
     
+    # --- FIX: Injected to bypass interactive prompt in headless CI environments ---
+    dagshub_token = os.getenv("MLFLOW_TRACKING_PASSWORD")
+    if dagshub_token:
+        os.environ["DAGSHUB_CLIENT_TOKEN"] = dagshub_token
+        print("🔑 DagsHub Token successfully injected into Trainer for automated cloud auth.")
+
     # Initialize DagsHub/MLflow tracking
     from src.tuning import setup_dagshub
     setup_dagshub()
@@ -143,7 +149,7 @@ def run_trainer():
         metrics = get_all_metrics(y_train_real, y_train_pred, y_test_real, y_test_pred)
         
         # --- [ARTIFACTS & REGISTRATION] ---
-# Log Metrics and Parameters
+        # Log Metrics and Parameters
         mlflow.log_params(params)
         mlflow.log_metrics(metrics)
         
@@ -153,10 +159,6 @@ def run_trainer():
         joblib.dump(preprocessor, 'models/preprocessor.pkl')
 
         # 🚀 UPLOADING ARTIFACTS TO DAGSHUB/MLFLOW
-        # Versioning Note: 
-        # v1: Uses the preprocessor stored locally in the GitHub repository.
-        # v2 and beyond: The model and preprocessor are bundled together in DagsHub.
-        # This ensures that each model version matches its specific transformation logic.
         mlflow.log_artifact("models/preprocessor.pkl", artifact_path="car_price_model_prod")
         
         # Log and Register the model in DagsHub Model Registry
@@ -165,11 +167,6 @@ def run_trainer():
             artifact_path="car_price_model_prod",
             registered_model_name="Saudi_Car_Price_Predictor"
         )
-        
-        # Save local copies as backup
-        if not os.path.exists('models'): os.makedirs('models')
-        joblib.dump(final_model, 'models/car_price_model.pkl')
-        joblib.dump(preprocessor, 'models/preprocessor.pkl')
         
         # --- [ENVIRONMENT-AWARE DB UPDATE] ---
         # Mark records as trained in the appropriate database
