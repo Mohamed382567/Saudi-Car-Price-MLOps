@@ -36,6 +36,10 @@ jobs:
           DAGSHUB_USERNAME: ${{ secrets.DAGSHUB_USERNAME }}
           REPO_NAME: ${{ secrets.REPO_NAME }}
           SCRAPE_URL: ${{ secrets.SCRAPE_URL }}
+          
+          # --- FIX: Direct OS injection to bypass interactive DagsHub OAuth prompts ---
+          DAGSHUB_USER_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
+          DAGSHUB_CLIENT_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
         run: |
           python run_pipeline.py
           # Check if the model file was created by this run
