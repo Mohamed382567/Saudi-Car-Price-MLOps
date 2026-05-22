@@ -13,9 +13,19 @@ from src.trainer import load_data_from_db
 # DagsHub Configuration
 REPO_OWNER = os.getenv("DAGSHUB_USERNAME") 
 REPO_NAME = os.getenv("REPO_NAME")
+# Fetch token from the environment variable passed by YAML
+DAGSHUB_TOKEN = os.getenv("MLFLOW_TRACKING_PASSWORD") 
 
 def setup_dagshub():
-    """ Connects the local script to the DagsHub MLflow remote server. """
+    """ Connects the local script to the DagsHub MLflow remote server with Auto-Auth. """
+    
+    # --- FIX: Injected to bypass interactive prompt in headless CI environments ---
+    if DAGSHUB_TOKEN:
+        os.environ["DAGSHUB_CLIENT_TOKEN"] = DAGSHUB_TOKEN
+        print("🔑 DagsHub Token successfully injected for automated cloud auth.")
+    else:
+        print("⚠️ Warning: DAGSHUB_TOKEN (MLFLOW_TRACKING_PASSWORD) not discovered in env.")
+
     dagshub.init(repo_owner=REPO_OWNER, repo_name=REPO_NAME, mlflow=True)
     mlflow.set_tracking_uri(f"https://dagshub.com/{REPO_OWNER}/{REPO_NAME}.mlflow")
     mlflow.set_experiment("Hyperparameter_Tuning_RMSE")
@@ -79,6 +89,7 @@ def run_tuner():
     X = df.drop(columns=['id', 'url', 'price', 'full_text', 'scraped_at', 'is_trained'], errors='ignore')
     y = np.log1p(df['price'])
     
+    # --- ALERT: Make sure 'weights' and 'w_train' are correctly defined or imported if needed ---
     X_train_raw, X_val_raw, y_train, y_val = train_test_split(
         X, y, weights, test_size=0.2, random_state=42
     )
