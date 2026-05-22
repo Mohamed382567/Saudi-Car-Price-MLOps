@@ -77,9 +77,10 @@ def get_all_metrics(y_train_real, y_train_pred, y_test_real, y_test_pred):
 def run_trainer():
     print("🚀 Training Final Model (Notebook Architecture)...")
     
-    # --- FIX: Injected to bypass interactive prompt in headless CI environments ---
+    # --- FIX: Injected under both naming conventions to bypass interactive prompt ---
     dagshub_token = os.getenv("MLFLOW_TRACKING_PASSWORD")
     if dagshub_token:
+        os.environ["DAGSHUB_USER_TOKEN"] = dagshub_token
         os.environ["DAGSHUB_CLIENT_TOKEN"] = dagshub_token
         print("🔑 DagsHub Token successfully injected into Trainer for automated cloud auth.")
 
