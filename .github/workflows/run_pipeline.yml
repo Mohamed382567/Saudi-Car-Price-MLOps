@@ -85,8 +85,8 @@ jobs:
           EOF
 
       # 3. Run Quality Tests on the selected artifacts
-      name: Run Pytest
-      run: pytest tests/
+      - name: Run Pytest
+        run: pytest tests/
 
       # 4. Build & Push Docker Images
       # Only triggered if a new model was trained OR if run manually
