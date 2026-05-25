@@ -19,7 +19,7 @@ from src.trainer import run_trainer
 APP_ENV = os.getenv("APP_ENV", "local")
 MONGO_URI = os.getenv("MONGO_URI")
 # Minimum number of new cars required to trigger a re-train
-TRAINING_THRESHOLD = 500
+TRAINING_THRESHOLD = 0
 # Path to store the state of the last tuning session (Local only)
 METADATA_PATH = 'models/pipeline_metadata.json'
 
