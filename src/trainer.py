@@ -118,15 +118,40 @@ def run_trainer():
             'early_stopping_rounds': 50 
         }
 
-        # --- THE OPTUNA CONDITION ---
+# --- THE OPTUNA CONDITION (Hybrid Local & Cloud Dynamic Fetch) ---
         params_path = 'models/best_params.json'
+        optuna_params = {}
+
+        # 1. Check if it exists locally first
         if os.path.exists(params_path):
             with open(params_path, 'r') as f:
                 optuna_params = json.load(f)
-                params.update(optuna_params)
-                print(f"📝 Optimized parameters loaded from {params_path}")
+                print(f"📝 Optimized parameters loaded from local cache: {params_path}")
         else:
-            print("⚠️ Optuna params not found. Using default notebook parameters.")
+            # 2. Cloud Fallback: Fetch them dynamically from the active Production Run on DagsHub
+            try:
+                print("🔍 Querying DagsHub Model Registry to fetch current Production hyper-parameters...")
+                from mlflow.tracking import MlflowClient
+                client = MlflowClient()
+                model_version = client.get_model_version_by_alias("Saudi_Car_Price_Predictor", "production")
+                prod_run_data = client.get_run(model_version.run_id).data
+                
+                # Extract only the parameters that match our expected model parameters
+                for k, v in prod_run_data.params.items():
+                    if k in params:
+                        # Cast type to match baseline (ints or floats)
+                        optuna_params[k] = type(params[k])(v)
+                
+                if optuna_params:
+                    print("🎯 Successfully retrieved and synchronized optimized hyper-parameters from DagsHub Cloud!")
+            except Exception as cloud_err:
+                print(f"ℹ️ Cloud parameter fetch skipped or unavailable ({cloud_err}).")
+
+        # Apply any discovered optimizations over the notebook defaults
+        if optuna_params:
+            params.update(optuna_params)
+        else:
+            print("⚠️ No optimization updates found anywhere. Safe fallback to default notebook parameters.")
 
         # Feature/Target Split
         X = df.drop(columns=['id', 'url', 'price', 'full_text', 'scraped_at', 'is_trained'], errors='ignore')
