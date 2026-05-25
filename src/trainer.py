@@ -207,4 +207,4 @@ def run_trainer():
         print(f"📉 RMSE (SAR): {metrics['Test_RMSE_SAR']:,.2f}")
 
 if __name__ == "__main__":
-    mark_as_trained()
+    run_trainer()
