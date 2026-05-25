@@ -71,20 +71,33 @@ jobs:
               print('📥 Pulling Production Model...')
               model = mlflow.xgboost.load_model(model_uri)
               joblib.dump(model, 'models/car_price_model.pkl')
+              print('✅ Model synced from DagsHub Model Registry.')
               
-              print('🔍 Attempting to pull Preprocessor from DagsHub (v2+ logic)...')
-              mlflow.artifacts.download_artifacts(
-                  artifact_uri=f"{model_uri}/car_price_model_prod/preprocessor.pkl",
-                  dst_path="models/"
-              )
-              print('✅ Preprocessor synced from DagsHub.')
+              print('🔍 Fetching Preprocessor using fast package download...')
+              # Download the whole package at once (takes 2 seconds, avoids timeout)
+              download_path = mlflow.artifacts.download_artifacts(artifact_uri=model_uri)
+              
+              # Copy the fresh preprocessor from the downloaded bundle
+              src_preprocessor = os.path.join(download_path, 'preprocessor.pkl')
+              if os.path.exists(src_preprocessor):
+                  shutil.copy(src_preprocessor, 'models/preprocessor.pkl')
+                  print('✅ Preprocessor synced successfully via fast bundle extraction!')
+              else:
+                  # Deep check if registered inside a nested folder
+                  import glob
+                  found_files = glob.glob(os.path.join(download_path, '**/preprocessor.pkl'), recursive=True)
+                  if found_files:
+                      shutil.copy(found_files[0], 'models/preprocessor.pkl')
+                      print('✅ Preprocessor discovered deeply and synced successfully!')
+                  else:
+                      raise FileNotFoundError("Preprocessor pkl missing from downloaded bundle.")
               
           except Exception as e:
-              print(f'⚠️ Note: Could not find Preprocessor in DagsHub (This is normal for v1).')
+              print(f'🚨 Critical Failure during sync: {e}')
               if os.path.exists('models/preprocessor.pkl'):
-                  print('✅ Using the existing Preprocessor from the repository (v1 Fallback).')
+                  print('⚠️ Falling back to repository preprocessor due to error.')
               else:
-                  print('❌ Error: No Preprocessor found in DagsHub OR Repository!')
+                  print('❌ Error: No Preprocessor found anywhere!')
                   exit(1)
           EOF
 
