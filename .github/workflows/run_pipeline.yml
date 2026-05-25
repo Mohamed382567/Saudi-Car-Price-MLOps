@@ -59,7 +59,7 @@ jobs:
           DAGSHUB_REPO_NAME: "Car-Price-Prediction-MLOps"
         run: |
           python << 'EOF'
-          import os, mlflow, shutil, glob
+          import os, mlflow, shutil, glob, joblib
           from mlflow.tracking import MlflowClient
           
           os.makedirs('models', exist_ok=True)
@@ -77,31 +77,30 @@ jobs:
               print(f'🎯 Run Verified: Dynamic match pinned to Run ID: [{run_id}]')
               
               print('📥 Downloading complete artifact package directory...')
-              # Download the entire run artifacts folder to get the exact tree from your screenshot
               download_path = mlflow.artifacts.download_artifacts(run_id=run_id)
               print(f'📁 Local mirror temporary path created: {download_path}')
               
-              # --- Ultra Smart Absolute Deep Search ---
-              # Search for preprocessor.pkl anywhere in the downloaded structure
+              # 1. Match and sync the Preprocessor
               preprocessor_matches = glob.glob(os.path.join(download_path, '**/preprocessor.pkl'), recursive=True)
-              # Search for car_price_model.pkl anywhere in the downloaded structure
-              model_matches = glob.glob(os.path.join(download_path, '**/car_price_model.pkl'), recursive=True)
-              
               if preprocessor_matches:
                   shutil.copy(preprocessor_matches[0], 'models/preprocessor.pkl')
                   print(f'✅ Preprocessor successfully matched and copied from: {preprocessor_matches[0]}')
               else:
                   raise FileNotFoundError("preprocessor.pkl could not be found anywhere in the download path.")
                   
-              if model_matches:
-                  shutil.copy(model_matches[0], 'models/car_price_model.pkl')
-                  print(f'✅ Model successfully matched and copied from: {model_matches[0]}')
+              # 2. Match and load the native XGBoost model directly from local directory
+              model_subfolder_matches = glob.glob(os.path.join(download_path, '**/model.ubj'), recursive=True)
+              if model_subfolder_matches:
+                  # Get the directory containing model.ubj to load it natively via MLflow
+                  local_model_dir = os.path.dirname(model_subfolder_matches[0])
+                  print(f'⚙️ Loading native XGBoost model from local directory: {local_model_dir}')
+                  
+                  native_model = mlflow.xgboost.load_model(local_model_dir)
+                  # Save it as the expected local .pkl file for FastAPI backend
+                  joblib.dump(native_model, 'models/car_price_model.pkl')
+                  print('✅ Model natively converted and saved successfully as models/car_price_model.pkl')
               else:
-                  # Fallback if the model is saved as a different name or format in the subfolder
-                  alt_model_matches = glob.glob(os.path.join(download_path, '**/model.ubj'), recursive=True)
-                  if alt_model_matches:
-                      print('⚠️ model.ubj found, but the system requires the .pkl trained version for current deployment.')
-                  raise FileNotFoundError("car_price_model.pkl could not be found anywhere in the download path.")
+                  raise FileNotFoundError("Native model.ubj could not be found anywhere in the download path.")
                   
               print('✅ Run-level artifacts sync operation successfully completed.')
               
