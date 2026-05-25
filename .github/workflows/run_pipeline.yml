@@ -49,7 +49,7 @@ jobs:
             echo "trained=false" >> $GITHUB_OUTPUT
           fi
 
-# 2. Fetch Production Artifacts (With v1 Fallback Logic)
+# 2. Fetch Production Artifacts (Direct Run Artifacts Sync to guarantee match)
       - name: Fetch Real Production Model & Preprocessor
         if: steps.run_pipeline.outputs.trained == 'false'
         env:
@@ -59,45 +59,58 @@ jobs:
           DAGSHUB_REPO_NAME: "Car-Price-Prediction-MLOps"
         run: |
           python << 'EOF'
-          import os, mlflow, joblib
+          import os, mlflow, shutil, glob
+          from mlflow.tracking import MlflowClient
           
           os.makedirs('models', exist_ok=True)
           tracking_url = f'https://dagshub.com/{os.environ["DAGSHUB_USERNAME"]}/{os.environ["DAGSHUB_REPO_NAME"]}.mlflow'
           mlflow.set_tracking_uri(tracking_url)
           
-          model_uri = 'models:/Saudi_Car_Price_Predictor@production'
+          model_name = "Saudi_Car_Price_Predictor"
+          alias = "production"
           
           try:
-              print('📥 Pulling Production Model...')
-              model = mlflow.xgboost.load_model(model_uri)
-              joblib.dump(model, 'models/car_price_model.pkl')
-              print('✅ Model synced from DagsHub Model Registry.')
+              print('Base Meta: Fetching production version run metadata...')
+              client = MlflowClient()
+              model_version_details = client.get_model_version_by_alias(model_name, alias)
+              run_id = model_version_details.run_id
+              print(f'🎯 Run Verified: Dynamic match pinned to Run ID: [{run_id}]')
               
-              print('🔍 Fetching Preprocessor using fast package download...')
-              # Download the whole package at once (takes 2 seconds, avoids timeout)
-              download_path = mlflow.artifacts.download_artifacts(artifact_uri=model_uri)
+              print('📥 Downloading complete artifact package directory...')
+              # Download the entire run artifacts folder to get the exact tree from your screenshot
+              download_path = mlflow.artifacts.download_artifacts(run_id=run_id)
+              print(f'📁 Local mirror temporary path created: {download_path}')
               
-              # Copy the fresh preprocessor from the downloaded bundle
-              src_preprocessor = os.path.join(download_path, 'preprocessor.pkl')
-              if os.path.exists(src_preprocessor):
-                  shutil.copy(src_preprocessor, 'models/preprocessor.pkl')
-                  print('✅ Preprocessor synced successfully via fast bundle extraction!')
+              # --- Ultra Smart Absolute Deep Search ---
+              # Search for preprocessor.pkl anywhere in the downloaded structure
+              preprocessor_matches = glob.glob(os.path.join(download_path, '**/preprocessor.pkl'), recursive=True)
+              # Search for car_price_model.pkl anywhere in the downloaded structure
+              model_matches = glob.glob(os.path.join(download_path, '**/car_price_model.pkl'), recursive=True)
+              
+              if preprocessor_matches:
+                  shutil.copy(preprocessor_matches[0], 'models/preprocessor.pkl')
+                  print(f'✅ Preprocessor successfully matched and copied from: {preprocessor_matches[0]}')
               else:
-                  # Deep check if registered inside a nested folder
-                  import glob
-                  found_files = glob.glob(os.path.join(download_path, '**/preprocessor.pkl'), recursive=True)
-                  if found_files:
-                      shutil.copy(found_files[0], 'models/preprocessor.pkl')
-                      print('✅ Preprocessor discovered deeply and synced successfully!')
-                  else:
-                      raise FileNotFoundError("Preprocessor pkl missing from downloaded bundle.")
+                  raise FileNotFoundError("preprocessor.pkl could not be found anywhere in the download path.")
+                  
+              if model_matches:
+                  shutil.copy(model_matches[0], 'models/car_price_model.pkl')
+                  print(f'✅ Model successfully matched and copied from: {model_matches[0]}')
+              else:
+                  # Fallback if the model is saved as a different name or format in the subfolder
+                  alt_model_matches = glob.glob(os.path.join(download_path, '**/model.ubj'), recursive=True)
+                  if alt_model_matches:
+                      print('⚠️ model.ubj found, but the system requires the .pkl trained version for current deployment.')
+                  raise FileNotFoundError("car_price_model.pkl could not be found anywhere in the download path.")
+                  
+              print('✅ Run-level artifacts sync operation successfully completed.')
               
           except Exception as e:
-              print(f'🚨 Critical Failure during sync: {e}')
-              if os.path.exists('models/preprocessor.pkl'):
-                  print('⚠️ Falling back to repository preprocessor due to error.')
+              print(f'🚨 Critical Failure during direct sync: {e}')
+              if os.path.exists('models/preprocessor.pkl') and os.path.exists('models/car_price_model.pkl'):
+                  print('⚠️ Falling back to static repository copies due to execution error.')
               else:
-                  print('❌ Error: No Preprocessor found anywhere!')
+                  print('❌ Error: Production deployment target artifacts unreachable!')
                   exit(1)
           EOF
 
