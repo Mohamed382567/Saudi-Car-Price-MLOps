@@ -65,7 +65,7 @@ jobs:
           tracking_url = f'https://dagshub.com/{os.environ["DAGSHUB_USERNAME"]}/{os.environ["DAGSHUB_REPO_NAME"]}.mlflow'
           mlflow.set_tracking_uri(tracking_url)
           
-          model_uri = 'models:/Saudi_Car_Price_Predictor@Production'
+          model_uri = 'models:/Saudi_Car_Price_Predictor@production'
           
           try:
               print('📥 Pulling Production Model...')
