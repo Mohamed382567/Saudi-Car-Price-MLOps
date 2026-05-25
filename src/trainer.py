@@ -24,15 +24,21 @@ def load_data_from_db():
         print("🌐 Connecting to MongoDB Atlas for training data...")
         client = MongoClient(MONGO_URI)
         db = client.saudi_cars_db
-        # Filter for cars that have a price (target variable)
-        df = pd.DataFrame(list(db.cars.find({"price": {"$ne": None}})))
+        # Filter for cars that have a price and are NOT trained yet
+        df = pd.DataFrame(list(db.cars.find({
+            "price": {"$ne": None},
+            "$or": [
+                {"is_trained": 0},
+                {"is_trained": {"$exists": False}}
+            ]
+        })))
         # Remove MongoDB internal ID for processing
         if not df.empty and '_id' in df.columns:
             df = df.drop(columns=['_id'])
     else:
         print("🏠 Connecting to local SQLite for training data...")
         conn = sqlite3.connect(DB_PATH)
-        df = pd.read_sql("SELECT * FROM raw_cars WHERE price IS NOT NULL ORDER BY id ASC", conn)
+        df = pd.read_sql("SELECT * FROM raw_cars WHERE price IS NOT NULL AND is_trained = 0 ORDER BY id ASC", conn)
         conn.close()
 
     if df.empty:
@@ -92,6 +98,10 @@ def run_trainer():
     with mlflow.start_run(run_name="XGB_Production_Pipeline"):
         # Step 1: Load and Clean
         raw_df = load_data_from_db()
+        if raw_df.empty:
+            print("😴 No untrained data available for training. Exiting trainer.")
+            return
+            
         df = clean_dataframe(raw_df)
         
         # --- THE GOLDEN NOTEBOOK PARAMETERS (Baseline) ---
@@ -109,7 +119,6 @@ def run_trainer():
         }
 
         # --- THE OPTUNA CONDITION ---
-        # Update parameters only if Optuna tuning was previously executed
         params_path = 'models/best_params.json'
         if os.path.exists(params_path):
             with open(params_path, 'r') as f:
@@ -150,7 +159,6 @@ def run_trainer():
         metrics = get_all_metrics(y_train_real, y_train_pred, y_test_real, y_test_pred)
         
         # --- [ARTIFACTS & REGISTRATION] ---
-        # Log Metrics and Parameters
         mlflow.log_params(params)
         mlflow.log_metrics(metrics)
         
@@ -168,21 +176,29 @@ def run_trainer():
             artifact_path="car_price_model_prod",
             registered_model_name="Saudi_Car_Price_Predictor"
         )
-        
+
         # --- [ENVIRONMENT-AWARE DB UPDATE] ---
-        # Mark records as trained in the appropriate database
+        # Mark ONLY the trained records as trained (is_trained = 1)
         try:
             if APP_ENV == "cloud" and MONGO_URI:
                 client = MongoClient(MONGO_URI)
                 db = client.saudi_cars_db
-                update_result = db.cars.update_many({"is_trained": 0}, {"$set": {"is_trained": 1}})
+                update_result = db.cars.update_many(
+                    {
+                        "$or": [
+                            {"is_trained": 0},
+                            {"is_trained": {"$exists": False}}
+                        ]
+                    }, 
+                    {"$set": {"is_trained": 1}}
+                )
                 print(f"🌐 Cloud: Marked {update_result.modified_count} cars as trained in MongoDB.")
             else:
                 conn = sqlite3.connect(DB_PATH)
-                conn.execute("UPDATE raw_cars SET is_trained = 1")
+                conn.execute("UPDATE raw_cars SET is_trained = 1 WHERE is_trained = 0")
                 conn.commit()
                 conn.close()
-                print("🏠 Local: All cars marked as trained in SQLite.")
+                print("🏠 Local: All new cars marked as trained in SQLite.")
         except Exception as e:
             print(f"⚠️ Database Update Warning: {e}")
 
