@@ -4,16 +4,9 @@ import os
 from pymongo import MongoClient
 from dotenv import load_dotenv
 
-# This is the "bridge" that connects your .env file to the script
 load_dotenv() 
 APP_ENV = os.getenv("APP_ENV", "local")
-print(f"DEBUG: The system is currently running in [{APP_ENV}] mode.")
 MONGO_URI = os.getenv("MONGO_URI")
-
-# --- Configuration & Environment Setup ---
-# APP_ENV should be set to 'cloud' on Render and 'local' on your PC
-APP_ENV = os.getenv("APP_ENV", "local")
-MONGO_URI = os.getenv("MONGO_URI") # Set this in your .env or Render settings
 
 # Local Path
 DB_PATH = os.path.join('database', 'cars_warehouse.db')
@@ -44,17 +37,18 @@ def init_db():
     print("✅ Local SQLite database initialized successfully.")
 
 def insert_stage1_data(all_data):
-    """Inserts Phase 1 links. Deduplicates by URL."""
+    """Inserts Phase 1 links. Deduplicates by URL and injects is_trained=0 natively."""
     if APP_ENV == "cloud":
         db = get_mongo_db()
         for item in all_data:
-            # Use upsert with $setOnInsert to mimic "INSERT OR IGNORE"
+            # FIX: Injected "is_trained": 0 directly on insert to catch new arrivals
             db.cars.update_one(
                 {"url": item['Link']},
                 {"$setOnInsert": {
                     "price": item['Price'], 
                     "full_text": item['Full_Text'],
-                    "scraped_at": pd.Timestamp.now()
+                    "scraped_at": pd.Timestamp.now(),
+                    "is_trained": 0 
                 }},
                 upsert=True
             )
@@ -64,8 +58,8 @@ def insert_stage1_data(all_data):
         cursor = conn.cursor()
         for item in all_data:
             cursor.execute('''
-                INSERT OR IGNORE INTO raw_cars (url, price, full_text)
-                VALUES (?, ?, ?)
+                INSERT OR IGNORE INTO raw_cars (url, price, full_text, is_trained)
+                VALUES (?, ?, ?, 0)
             ''', (item['Link'], item['Price'], item['Full_Text']))
         conn.commit()
         conn.close()
@@ -75,7 +69,6 @@ def get_links_to_scrape():
     """Returns URLs where brand info is missing."""
     if APP_ENV == "cloud":
         db = get_mongo_db()
-        # Find documents where brand does not exist or is null
         cursor = db.cars.find({"brand": {"$exists": False}}, {"url": 1})
         return [doc['url'] for doc in cursor]
     else:
@@ -135,7 +128,6 @@ def migrate_csv_to_sql(csv_path):
     
     if APP_ENV == "cloud":
         db = get_mongo_db()
-        # Convert DataFrame to list of dictionaries for MongoDB
         records = df_refined.to_dict(orient='records')
         if records:
             db.cars.insert_many(records)
@@ -146,15 +138,19 @@ def migrate_csv_to_sql(csv_path):
         print(f"✅ Migrated {len(df_refined)} records to Local SQLite.")
 
 def get_untrained_count():
-    """Returns the number of records where is_trained = 0 (Hybrid)."""
+    """Returns the number of records where is_trained = 0 or missing (Hybrid)."""
     if APP_ENV == "cloud":
         db = get_mongo_db()
-        # MongoDB: Count documents where is_trained is either 0 or does not exist
-        return db.cars.count_documents({"is_trained": {"$in": [0, False, None]}})
+        # FIX: Robust querying to look for explicit 0 or completely omitted fields
+        return db.cars.count_documents({
+            "$or": [
+                {"is_trained": 0},
+                {"is_trained": {"$exists": False}}
+            ]
+        })
     else:
         if not os.path.exists(DB_PATH): return 0
         with sqlite3.connect(DB_PATH) as conn:
-            # We use a context manager (with) to ensure connection closes
             cursor = conn.cursor()
             return cursor.execute("SELECT COUNT(*) FROM raw_cars WHERE is_trained = 0").fetchone()[0]
 
@@ -174,11 +170,14 @@ def is_db_empty():
     return get_total_count() == 0
 
 def mark_as_trained():
-    """Updates all records to is_trained = 1 after a successful run (Hybrid)."""
+    """Marks only current untrained data as active after tuning phase."""
     if APP_ENV == "cloud":
         db = get_mongo_db()
-        db.cars.update_many({}, {"$set": {"is_trained": 1}})
+        db.cars.update_many(
+            {"$or": [{"is_trained": 0}, {"is_trained": {"$exists": False}}]}, 
+            {"$set": {"is_trained": 1}}
+        )
     else:
         with sqlite3.connect(DB_PATH) as conn:
-            conn.execute("UPDATE raw_cars SET is_trained = 1")
-    print("✅ All records marked as trained in the database.")        
+            conn.execute("UPDATE raw_cars SET is_trained = 1 WHERE is_trained = 0")
+    print("✅ All target records safely marked as trained.")
