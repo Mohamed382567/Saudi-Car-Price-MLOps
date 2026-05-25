@@ -60,6 +60,7 @@ jobs:
         run: |
           python << 'EOF'
           import os, mlflow, shutil, glob, joblib
+          import xgboost as xgb
           from mlflow.tracking import MlflowClient
           
           os.makedirs('models', exist_ok=True)
@@ -88,17 +89,22 @@ jobs:
               else:
                   raise FileNotFoundError("preprocessor.pkl could not be found anywhere in the download path.")
                   
-              # 2. Match and load the native XGBoost model directly from local directory
+              # 2. Match and load the native XGBoost model USING NATIVE XGBOOST BOOSTER
               model_subfolder_matches = glob.glob(os.path.join(download_path, '**/model.ubj'), recursive=True)
               if model_subfolder_matches:
-                  # Get the directory containing model.ubj to load it natively via MLflow
-                  local_model_dir = os.path.dirname(model_subfolder_matches[0])
-                  print(f'⚙️ Loading native XGBoost model from local directory: {local_model_dir}')
+                  print(f'⚙️ Loading native XGBoost model via Booster from: {model_subfolder_matches[0]}')
                   
-                  native_model = mlflow.xgboost.load_model(local_model_dir)
-                  # Save it as the expected local .pkl file for FastAPI backend
+                  # Load model using native xgboost library to completely bypass MLmodel flavor checks
+                  bst = xgb.Booster()
+                  bst.load_model(model_subfolder_matches[0])
+                  
+                  # Re-wrap inside XGBRegressor to keep compatibility with the FastAPI .predict() structure
+                  native_model = xgb.XGBRegressor()
+                  native_model._Booster = bst
+                  
+                  # Save it as a pure joblib pkl file for the FastAPI backend app to read smoothly
                   joblib.dump(native_model, 'models/car_price_model.pkl')
-                  print('✅ Model natively converted and saved successfully as models/car_price_model.pkl')
+                  print('✅ Model successfully loaded natively via XGBoost and saved as models/car_price_model.pkl')
               else:
                   raise FileNotFoundError("Native model.ubj could not be found anywhere in the download path.")
                   
