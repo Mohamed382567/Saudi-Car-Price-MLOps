@@ -49,7 +49,7 @@ jobs:
             echo "trained=false" >> $GITHUB_OUTPUT
           fi
 
-# 2. Fetch Production Artifacts (With v1 Fallback Logic)
+# 2. Fetch Production Artifacts (Direct Registry Path Sync)
       - name: Fetch Real Production Model & Preprocessor
         if: steps.run_pipeline.outputs.trained == 'false'
         env:
@@ -59,7 +59,7 @@ jobs:
           DAGSHUB_REPO_NAME: "Car-Price-Prediction-MLOps"
         run: |
           python << 'EOF'
-          import os, mlflow, joblib
+          import os, mlflow, joblib, shutil
           
           os.makedirs('models', exist_ok=True)
           tracking_url = f'https://dagshub.com/{os.environ["DAGSHUB_USERNAME"]}/{os.environ["DAGSHUB_REPO_NAME"]}.mlflow'
@@ -71,20 +71,33 @@ jobs:
               print('📥 Pulling Production Model...')
               model = mlflow.xgboost.load_model(model_uri)
               joblib.dump(model, 'models/car_price_model.pkl')
+              print('✅ Model synced from DagsHub Model Registry.')
               
-              print('🔍 Attempting to pull Preprocessor from DagsHub (v2+ logic)...')
-              mlflow.artifacts.download_artifacts(
-                  artifact_uri=f"{model_uri}/car_price_model_prod/preprocessor.pkl",
-                  dst_path="models/"
-              )
-              print('✅ Preprocessor synced from DagsHub.')
+              print('🔍 Fetching Preprocessor directly from Model Registry package...')
+              # Download the complete artifact folder associated with the active version
+              download_path = mlflow.artifacts.download_artifacts(artifact_uri=model_uri)
               
-          except Exception as e:
-              print(f'⚠️ Note: Could not find Preprocessor in DagsHub (This is normal for v1).')
-              if os.path.exists('models/preprocessor.pkl'):
-                  print('✅ Using the existing Preprocessor from the repository (v1 Fallback).')
+              # Define the source path of the preprocessor and copy it to the local models directory
+              source_preprocessor = os.path.join(download_path, 'preprocessor.pkl')
+              
+              if os.path.exists(source_preprocessor):
+                  shutil.copy(source_preprocessor, 'models/preprocessor.pkl')
+                  print('✅ Preprocessor synced and matched perfectly from Model Registry!')
               else:
-                  print('❌ Error: No Preprocessor found in DagsHub OR Repository!')
+                  # Fallback: check inside the sub-folder if structured during logging
+                  sub_folder_exists = os.path.exists(os.path.join(download_path, 'car_price_model_prod', 'preprocessor.pkl'))
+                  if sub_folder_exists:
+                      shutil.copy(os.path.join(download_path, 'car_price_model_prod', 'preprocessor.pkl'), 'models/preprocessor.pkl')
+                      print('✅ Preprocessor synced from sub-folder successfully!')
+                  else:
+                      raise FileNotFoundError("Preprocessor file not found in downloaded model artifacts.")
+                      
+          except Exception as e:
+              print(f'🚨 Critical Failure during sync: {e}')
+              if os.path.exists('models/preprocessor.pkl'):
+                  print('⚠️ Falling back to repository preprocessor due to error.')
+              else:
+                  print('❌ Error: No Preprocessor found anywhere!')
                   exit(1)
           EOF
 
