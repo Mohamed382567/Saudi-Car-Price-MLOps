@@ -73,24 +73,27 @@ jobs:
               joblib.dump(model, 'models/car_price_model.pkl')
               print('✅ Model synced from DagsHub Model Registry.')
               
-              print('🔍 Fetching Preprocessor directly from Model Registry package...')
-              # Download the complete artifact folder associated with the active version
+              print('🔍 Fetching Preprocessor directory from Model Registry package...')
               download_path = mlflow.artifacts.download_artifacts(artifact_uri=model_uri)
+              print(f'📁 Downloaded Folder Location: {download_path}')
               
-              # Define the source path of the preprocessor and copy it to the local models directory
-              source_preprocessor = os.path.join(download_path, 'preprocessor.pkl')
+              # --- DEBUG: Print all files inside the downloaded folder ---
+              print('📂 --- Inspecting Downloaded Artifacts Structure ---')
+              found_file_path = None
+              for root, dirs, files in os.walk(download_path):
+                  print(f"Directory: {root}")
+                  for file in files:
+                      print(f"  -> File: {file}")
+                      if file == 'preprocessor.pkl':
+                          found_file_path = os.path.join(root, file)
+              print('📂 -------------------------------------------------')
               
-              if os.path.exists(source_preprocessor):
-                  shutil.copy(source_preprocessor, 'models/preprocessor.pkl')
-                  print('✅ Preprocessor synced and matched perfectly from Model Registry!')
+              # --- Smart Dynamic Extraction ---
+              if found_file_path and os.path.exists(found_file_path):
+                  shutil.copy(found_file_path, 'models/preprocessor.pkl')
+                  print(f'✅ Preprocessor dynamically discovered at [{found_file_path}] and synced perfectly!')
               else:
-                  # Fallback: check inside the sub-folder if structured during logging
-                  sub_folder_exists = os.path.exists(os.path.join(download_path, 'car_price_model_prod', 'preprocessor.pkl'))
-                  if sub_folder_exists:
-                      shutil.copy(os.path.join(download_path, 'car_price_model_prod', 'preprocessor.pkl'), 'models/preprocessor.pkl')
-                      print('✅ Preprocessor synced from sub-folder successfully!')
-                  else:
-                      raise FileNotFoundError("Preprocessor file not found in downloaded model artifacts.")
+                  raise FileNotFoundError("preprocessor.pkl could not be found anywhere inside the downloaded model package.")
                       
           except Exception as e:
               print(f'🚨 Critical Failure during sync: {e}')
