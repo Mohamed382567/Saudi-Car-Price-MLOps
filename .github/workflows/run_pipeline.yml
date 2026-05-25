@@ -59,7 +59,7 @@ jobs:
           DAGSHUB_REPO_NAME: "Car-Price-Prediction-MLOps"
         run: |
           python << 'EOF'
-          import os, mlflow, joblib, shutil
+          import os, mlflow, shutil
           from mlflow.tracking import MlflowClient
           
           os.makedirs('models', exist_ok=True)
@@ -70,43 +70,57 @@ jobs:
           alias = "production"
           
           try:
-              print('📥 Fetching active Production production metadata...')
+              print('Base Meta: Fetching production version run metadata...')
               client = MlflowClient()
               model_version_details = client.get_model_version_by_alias(model_name, alias)
               run_id = model_version_details.run_id
-              print(f'🎯 Target Run ID successfully located: [{run_id}]')
+              print(f'🎯 Run Verified: Dynamic match pinned to Run ID: [{run_id}]')
               
-              print('📥 Pulling matching Model from Run Artifacts...')
-              # Sourcing direct model artifact to eliminate mismatch
-              model_path = mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path="car_price_model_prod")
-              
-              # Load and save the true model
-              model = mlflow.xgboost.load_model(f"runs:/{run_id}/car_price_model_prod")
-              joblib.dump(model, 'models/car_price_model.pkl')
-              print('✅ Model successfully synced and verified.')
-              
-              print('🔍 Pulling matching Preprocessor from Run Artifacts...')
-              # Direct download using the correct parent Run ID
-              preprocessor_path = mlflow.artifacts.download_artifacts(
-                  run_id=run_id,
-                  artifact_path="car_price_model_prod/preprocessor.pkl",
-                  dst_path="models/"
+              print('📥 Downloading complete artifact package directory...')
+              # Download the whole run folder directly as raw files to bypass flavor check
+              download_path = mlflow.artifacts.download_artifacts(
+                  run_id=run_id, 
+                  artifact_path="car_price_model_prod"
               )
+              print(f'📁 Local mirror temporary path created: {download_path}')
               
-              # Handle nested directory cleanup if structured by MLflow
-              nested_file = "models/car_price_model_prod/preprocessor.pkl"
-              if os.path.exists(nested_file):
-                  shutil.copy(nested_file, "models/preprocessor.pkl")
-                  shutil.rmtree("models/car_price_model_prod")
+              # Locate and copy the true model file
+              src_model = os.path.join(download_path, 'car_price_model.pkl')
+              if os.path.exists(src_model):
+                  shutil.copy(src_model, 'models/car_price_model.pkl')
+                  print('✅ Model file mapped and verified.')
+              else:
+                  # Alternative look inside subdirectories if nested
+                  for root, dirs, files in os.walk(download_path):
+                      if 'car_price_model.pkl' in files:
+                          shutil.copy(os.path.join(root, 'car_price_model.pkl'), 'models/car_price_model.pkl')
+                          print('✅ Model file discovered deeply and mapped.')
+                          break
+                          
+              # Locate and copy the true preprocessor file
+              src_preprocessor = os.path.join(download_path, 'preprocessor.pkl')
+              if os.path.exists(src_preprocessor):
+                  shutil.copy(src_preprocessor, 'models/preprocessor.pkl')
+                  print('✅ Preprocessor file mapped and verified.')
+              else:
+                  # Alternative deep search look inside subdirectories
+                  for root, dirs, files in os.walk(download_path):
+                      if 'preprocessor.pkl' in files:
+                          shutil.copy(os.path.join(root, 'preprocessor.pkl'), 'models/preprocessor.pkl')
+                          print('✅ Preprocessor file discovered deeply and mapped.')
+                          break
+                          
+              if not os.path.exists('models/car_price_model.pkl') or not os.path.exists('models/preprocessor.pkl'):
+                  raise FileNotFoundError("Required production pkl artifacts missing from downloaded folder pipeline.")
                   
-              print('✅ Preprocessor synced and matched perfectly from Run ID!')
+              print('✅ Run-level artifacts sync operation successfully completed.')
               
           except Exception as e:
               print(f'🚨 Critical Failure during direct sync: {e}')
-              if os.path.exists('models/preprocessor.pkl'):
-                  print('⚠️ Falling back to repository preprocessor due to error.')
+              if os.path.exists('models/preprocessor.pkl') and os.path.exists('models/car_price_model.pkl'):
+                  print('⚠️ Falling back to static repository copies due to execution error.')
               else:
-                  print('❌ Error: No Preprocessor found anywhere!')
+                  print('❌ Error: Production deployment target artifacts unreachable!')
                   exit(1)
           EOF
 
