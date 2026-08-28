@@ -18,7 +18,7 @@ DAGSHUB_TOKEN = os.getenv("MLFLOW_TRACKING_PASSWORD")
 def setup_dagshub():
     """ Connects the local script to the DagsHub MLflow remote server with Cross-Version Auto-Auth. """
     
-    # --- FIX: Injected to bypass interactive prompt in headless CI environments ---
+    # Injected to bypass interactive prompt in headless CI environments
     if DAGSHUB_TOKEN:
         os.environ["DAGSHUB_USER_TOKEN"] = DAGSHUB_TOKEN
         os.environ["DAGSHUB_CLIENT_TOKEN"] = DAGSHUB_TOKEN
@@ -30,7 +30,7 @@ def setup_dagshub():
     mlflow.set_tracking_uri(f"https://dagshub.com/{REPO_OWNER}/{REPO_NAME}.mlflow")
     mlflow.set_experiment("Hyperparameter_Tuning_RMSE")
 
-def objective(trial, X_train, y_train, w_train, X_val, y_val):
+def objective(trial, X_train, y_train, X_val, y_val):
     """ 
     Optuna objective function tightly constrained around the Notebook's best parameters 
     to prevent Overfitting while adapting to new scraped data.
@@ -40,23 +40,11 @@ def objective(trial, X_train, y_train, w_train, X_val, y_val):
             'n_estimators': 2000,
             
             # --- CONSTRAINED SEARCH SPACE (Notebook-Informed) ---
-            
-            # Notebook value: 4. Range: 3 to 5 (Keeps trees shallow to prevent overfitting)
             'max_depth': trial.suggest_int('max_depth', 3, 5), 
-            
-            # Notebook value: 5. Range: 4 to 7
             'min_child_weight': trial.suggest_int('min_child_weight', 4, 7),
-            
-            # Notebook value: 0.05. Range: 0.03 to 0.08
             'learning_rate': trial.suggest_float('learning_rate', 0.03, 0.08),
-            
-            # Notebook value: 0.8. Range: 0.7 to 0.9
             'subsample': trial.suggest_float('subsample', 0.7, 0.9),
-            
-            # Notebook value: 0.8. Range: 0.7 to 0.9
             'colsample_bytree': trial.suggest_float('colsample_bytree', 0.7, 0.9),
-            
-            # Notebook value: 10. Range: 8.0 to 15.0 (High regularization)
             'reg_lambda': trial.suggest_float('reg_lambda', 8.0, 15.0), 
             
             'early_stopping_rounds': 50,
@@ -67,8 +55,8 @@ def objective(trial, X_train, y_train, w_train, X_val, y_val):
         mlflow.log_params(params)
         model = xgb.XGBRegressor(**params)
         
-        # Train with custom weights (if you want to keep punishing luxury/new car errors)
-        model.fit(X_train, y_train, eval_set=[(X_val, y_val)], sample_weight=w_train, verbose=False)
+        # Train without undefined weights
+        model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
         
         preds_log = model.predict(X_val)
         
@@ -89,9 +77,9 @@ def run_tuner():
     X = df.drop(columns=['id', 'url', 'price', 'full_text', 'scraped_at', 'is_trained'], errors='ignore')
     y = np.log1p(df['price'])
     
-    # --- ALERT: Make sure 'weights' and 'w_train' are correctly defined or imported if needed ---
+    # Train/Validation Split
     X_train_raw, X_val_raw, y_train, y_val = train_test_split(
-        X, y, weights, test_size=0.2, random_state=42
+        X, y, test_size=0.2, random_state=42
     )
     
     preprocessor = create_preprocessor()
@@ -101,14 +89,15 @@ def run_tuner():
     with mlflow.start_run(run_name="Optuna_Notebook_Constrained"):
         study = optuna.create_study(direction='minimize')
         
-        study.optimize(lambda trial: objective(trial, X_train, y_train, w_train, X_val, y_val), n_trials=20)
+        study.optimize(lambda trial: objective(trial, X_train, y_train, X_val, y_val), n_trials=20)
 
-        if not os.path.exists('models'): os.makedirs('models')
+        if not os.path.exists('models'): 
+            os.makedirs('models')
         with open('models/best_params.json', 'w') as f:
-            json.dump(study.best_params, f)
+            json.dump(study.best_params, f, indent=4)
             
         mlflow.log_params(study.best_params)
-        print(f"✨ Tuning complete. Parameters safely optimized around baseline.")
+        print(f"✨ Tuning complete. Parameters safely optimized around baseline and saved to models/best_params.json.")
 
 if __name__ == "__main__":
     run_tuner()
