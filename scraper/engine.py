@@ -15,7 +15,7 @@ async def run_phase1(pages=4):
     # Retrieve the base URL from environment variables (GitHub Secrets)
     base_url = os.getenv("SCRAPE_URL")
     
-    # Automatically extract the domain from the secret URL (e.g., https://syarah.com)
+    # Automatically extract the domain from the secret URL.
     parsed_uri = urlparse(base_url)
     domain = f"{parsed_uri.scheme}://{parsed_uri.netloc}"
     
