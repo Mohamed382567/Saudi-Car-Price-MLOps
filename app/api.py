@@ -1,4 +1,3 @@
-# app/api.py
 from fastapi import FastAPI, UploadFile, File
 from typing import List
 import joblib
@@ -9,7 +8,7 @@ import os
 import json
 from datetime import datetime
 from pydantic import BaseModel
-from src.preprocessing import master_extension_cleaner, clean_dataframe
+from src.preprocessing import clean_dataframe, normalize_car_features
 from pymongo import MongoClient
 from dotenv import load_dotenv
 import gradio as gr
@@ -21,7 +20,6 @@ load_dotenv()
 APP_ENV = os.getenv("APP_ENV", "local")
 MONGO_URI = os.getenv("MONGO_URI")
 
-# Add this line temporarily to verify the mode in the terminal
 print(f"DEBUG: System identified environment as: [{APP_ENV}]")
 
 def log_single_request(data: dict, prediction: float):
@@ -36,12 +34,10 @@ def log_single_request(data: dict, prediction: float):
     if APP_ENV == "cloud" and MONGO_URI:
         try:
             client = MongoClient(MONGO_URI)
-            # After insertion, MongoDB adds an '_id' field of type ObjectId to log_entry
             client.saudi_cars_db.inference_logs.insert_one(log_entry)
         except Exception as e:
             print(f"Cloud Logging Error: {e}")
 
-    # --- FIX: Handle ObjectId for JSON serialization ---
     # Convert ObjectId to string if it exists to prevent json.dumps from crashing
     if "_id" in log_entry:
         log_entry["_id"] = str(log_entry["_id"])
@@ -54,13 +50,12 @@ def log_single_request(data: dict, prediction: float):
     except Exception as e:
         print(f"Local Logging Error: {e}")
 
-app = FastAPI(title="Saudi Car Price API", version="1.3")
+app = FastAPI(title="Saudi Car Price API", version="1.4")
 
 # --- LOGGING SETUP ---
 LOG_DIR = "logs"
 UPLOAD_LOG_DIR = os.path.join(LOG_DIR, "uploaded_files")
 
-# Ensure log directories exist without manual intervention
 os.makedirs(LOG_DIR, exist_ok=True)
 os.makedirs(UPLOAD_LOG_DIR, exist_ok=True)
 
@@ -91,16 +86,16 @@ def predict(data: CarInput):
     input_dict = data.model_dump()
     input_df = pd.DataFrame([input_dict])
     
-    # Pre-process extension
-    input_df['extension_clean'] = input_df['extension'].apply(master_extension_cleaner)
-    input_df.drop(columns=['extension'], inplace=True)
+    # Apply unified normalization
+    input_df = normalize_car_features(input_df)
+    if 'extension' in input_df.columns:
+        input_df.drop(columns=['extension'], inplace=True)
     
     # Transform and Predict
     processed_X = preprocessor.transform(input_df)
     log_pred = model.predict(processed_X)
     final_price = np.expm1(log_pred)[0]
     
-    # LOGGING: Record the individual request (Uses the hybrid function above)
     try:
         log_single_request(input_dict, final_price)
     except Exception as e:
@@ -111,10 +106,11 @@ def predict(data: CarInput):
 @app.post("/predict_batch")
 def predict_batch(data_list: List[CarInput]):
     """Predicts prices for a list of JSON payloads."""
-    input_df = pd.DataFrame([item.dict() for item in data_list])
+    input_df = pd.DataFrame([item.model_dump() for item in data_list])
     
-    input_df['extension_clean'] = input_df['extension'].apply(master_extension_cleaner)
-    input_df.drop(columns=['extension'], inplace=True)
+    input_df = normalize_car_features(input_df)
+    if 'extension' in input_df.columns:
+        input_df.drop(columns=['extension'], inplace=True)
     
     processed_X = preprocessor.transform(input_df)
     log_preds = model.predict(processed_X)
@@ -128,10 +124,9 @@ async def predict_csv(file: UploadFile = File(...)):
     Predicts prices from CSV and archives detailed statistical metadata to MongoDB.
     """
     try:
-        # Read the file content
         contents = await file.read()
         
-        # 1. Local Archiving: Save the raw file with a timestamp for traceability
+        # 1. Local Archiving
         timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
         archive_name = f"{timestamp_str}_{file.filename}"
         with open(os.path.join(UPLOAD_LOG_DIR, archive_name), "wb") as f:
@@ -143,19 +138,12 @@ async def predict_csv(file: UploadFile = File(...)):
         if 'extension' in df.columns:
             df.rename(columns={'extension': 'extension_clean'}, inplace=True)
             
-        # Clean the dataframe using our custom source logic
+        # Clean the dataframe using our unified source logic
         cleaned_df = clean_dataframe(df)
         
         # --- [STATISTICAL METADATA CALCULATION] ---
-        
-        # Calculate Brand Distribution (e.g., {"Toyota": 50, "Ford": 20})
         brand_dist = cleaned_df['brand'].value_counts().to_dict() if 'brand' in cleaned_df.columns else {}
-        
-        # Calculate Year Distribution (e.g., {"2025": 10, "2024": 100})
-        # Note: MongoDB requires keys to be strings, so we convert numeric years to str
         year_dist = {str(year): int(count) for year, count in cleaned_df['year'].value_counts().items()} if 'year' in cleaned_df.columns else {}
-        
-        # Calculate Model Distribution (Top 15 most requested models)
         model_dist = cleaned_df['model_name'].value_counts().head(15).to_dict() if 'model_name' in cleaned_df.columns else {}
 
         # 3. Construct the Expanded Metadata Object
@@ -173,11 +161,10 @@ async def predict_csv(file: UploadFile = File(...)):
             "model_distribution": model_dist
         }
 
-        # 4. Cloud Logging: Send metadata to MongoDB Atlas if in Cloud Mode
+        # 4. Cloud Logging
         if APP_ENV == "cloud" and MONGO_URI:
             try:
                 client = MongoClient(MONGO_URI)
-                # Store analytics in the 'uploaded_files_metadata' collection
                 client.saudi_cars_db.uploaded_files_metadata.insert_one(file_metadata)
                 print(f"✅ Detailed analytics for {file.filename} synced to Cloud.")
             except Exception as e:
@@ -196,7 +183,9 @@ async def predict_csv(file: UploadFile = File(...)):
         with open(os.path.join(LOG_DIR, "batch_history.log"), "a") as f:
             f.write(f"{datetime.now().isoformat()} - Processed file: {file.filename} - Rows: {len(cleaned_df)}\n")
 
-        return {"predictions_list": cleaned_df.to_dict(orient="records")}
+        # Replace any NaN/NaT with None so FastAPI JSON serialization never crashes
+        safe_records = cleaned_df.astype(object).where(pd.notnull(cleaned_df), None).to_dict(orient="records")
+        return {"predictions_list": safe_records}
         
     except Exception as e:
         return {"error": str(e)}
