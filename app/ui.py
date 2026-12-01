@@ -1,4 +1,3 @@
-# app/ui.py
 import gradio as gr
 import requests
 import pandas as pd
@@ -21,8 +20,8 @@ def single_predict(brand, model, year, mileage, gear, fuel, ext, origin, drive, 
         "extension": ext, 
         "origin": origin,
         "drivetrain": drive, 
-        "cylinders": cyl, 
-        "engine_size": eng,
+        "cylinders": str(cyl), 
+        "engine_size": str(eng),
         "seats": int(seats), 
         "condition": cond, 
         "exterior_color": ext_c, 
@@ -30,7 +29,7 @@ def single_predict(brand, model, year, mileage, gear, fuel, ext, origin, drive, 
     }
     
     try:
-        response = requests.post(f"{API_BASE_URL}/predict", json=payload)
+        response = requests.post(f"{API_BASE_URL}/predict", json=payload, timeout=30)
         if response.status_code == 200:
             price = response.json()['estimated_price_sar']
             return f"{price:,} SAR"
@@ -41,32 +40,36 @@ def single_predict(brand, model, year, mileage, gear, fuel, ext, origin, drive, 
 
 def batch_predict(file):
     """
-    Sends the uploaded CSV file directly to the new API endpoint.
+    Sends the uploaded CSV file directly to the API endpoint.
     The API handles all the cleaning and prediction logic.
     """
+    if file is None:
+        raise gr.Error("Please upload a CSV file first.")
+
     try:
-        # Open the file in binary mode and send it as a multipart/form-data request
         with open(file.name, "rb") as f:
             files = {"file": (os.path.basename(file.name), f, "text/csv")}
-            response = requests.post(f"{API_BASE_URL}/predict_csv", files=files)
+            response = requests.post(f"{API_BASE_URL}/predict_csv", files=files, timeout=60)
             
-        # Check if the API request was successful and contains the predictions
-        if response.status_code == 200 and "predictions_list" in response.json():
-            data = response.json()["predictions_list"]
-            df_result = pd.DataFrame(data)
-            
-            # Save the result to a new CSV file for the user to download
-            output_file = "batch_results.csv"
-            df_result.to_csv(output_file, index=False)
-            
-            # Return the first few rows for the preview, and the file for download
-            return df_result.head(), output_file
+        if response.status_code == 200:
+            res_json = response.json()
+            if "predictions_list" in res_json:
+                data = res_json["predictions_list"]
+                df_result = pd.DataFrame(data)
+                
+                output_file = "batch_results.csv"
+                df_result.to_csv(output_file, index=False)
+                
+                return df_result.head(20), output_file
+            else:
+                raise gr.Error(f"API Error: {res_json.get('error', 'Unknown error')}")
         else:
-            error_msg = response.json().get('error', response.text)
-            return f"API Error: {error_msg}", None
+            raise gr.Error(f"API Error ({response.status_code}): {response.text[:200]}")
             
+    except gr.Error:
+        raise
     except Exception as e:
-        return f"Connection Error: {str(e)}", None
+        raise gr.Error(f"Connection Error: {str(e)}")
 
 # Building the Interface with 3 Columns for better UX
 with gr.Blocks() as demo:
@@ -104,7 +107,6 @@ with gr.Blocks() as demo:
         btn = gr.Button("Evaluate Price 🎯", variant="primary")
         result = gr.Label(label="Estimated Value (SAR)")
         
-        # Mapping all 15 inputs to the function
         btn.click(
             single_predict, 
             inputs=[brand, model, year, mileage, gear, fuel, extension, origin, drive, cylinders, engine, seats, condition, ext_color, int_color], 
@@ -125,8 +127,8 @@ with gr.Blocks() as demo:
 if __name__ == "__main__":
     print("Starting Gradio Interface...")
     demo.launch(
-        server_name="127.0.0.1", # For local testing
-        server_port=None,        # Let Gradio choose an open port
-        theme=gr.themes.Soft(),  # Soft theme to match the appraisal vibe
-        quiet=False              # Show details in case of an error
+        server_name="127.0.0.1",
+        server_port=None,
+        theme=gr.themes.Soft(),
+        quiet=False
     )
