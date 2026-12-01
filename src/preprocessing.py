@@ -110,3 +110,155 @@ def normalize_car_features(df: pd.DataFrame) -> pd.DataFrame:
             .fillna('used')
             .astype(str)
             .str.strip()
+            .replace({'': 'used', 'nan': 'used', 'None': 'used'})
+            .str.lower()
+        )
+
+    # 3. Brand synonyms & acronyms (fixes Mercedes-Benz vs Mercedes, Gcc vs GCC, mojibake MG, etc.)
+    if 'brand' in df_norm.columns:
+        brand_map = {
+            'Bmw': 'BMW',
+            'Byd': 'BYD',
+            'Mg': 'MG',
+            'Gmc': 'GMC',
+            'Mercedes-Benz': 'Mercedes',
+            'Mercedes Benz': 'Mercedes',
+            'ام جي': 'MG',
+            'إم جي': 'MG',
+        }
+        df_norm['brand'] = df_norm['brand'].replace(brand_map)
+
+    if 'origin' in df_norm.columns:
+        origin_map = {'Gcc': 'GCC', 'Usa': 'USA', 'Us': 'USA'}
+        df_norm['origin'] = df_norm['origin'].replace(origin_map)
+
+    if 'gear' in df_norm.columns:
+        df_norm['gear'] = df_norm['gear'].replace({'Cvt': 'CVT'})
+
+    if 'drivetrain' in df_norm.columns:
+        df_norm['drivetrain'] = (
+            df_norm['drivetrain']
+            .fillna('Unknown')
+            .astype(str)
+            .str.strip()
+            .replace({'': 'Unknown', 'nan': 'Unknown', 'None': 'Unknown'})
+            .str.upper()
+            .replace({
+                '4X4': '4WD',
+                'ALL WHEEL DRIVE': 'AWD',
+                'FRONT WHEEL DRIVE': 'FWD',
+                'REAR WHEEL DRIVE': 'RWD'
+            })
+        )
+
+    # 4. Color spelling unification (Gray -> Grey)
+    for color_col in ['exterior_color', 'interior_color']:
+        if color_col in df_norm.columns:
+            df_norm[color_col] = df_norm[color_col].replace({
+                'Gray': 'Grey',
+                'Dark Gray': 'Dark Grey',
+                'Silver Gray': 'Silver Grey'
+            })
+
+    # 5. Model Name standardization (upper acronyms + trim-stripped variants like ES 350 -> ES)
+    if 'model_name' in df_norm.columns:
+        upper_models = {
+            'Lx': 'LX', 'Is': 'IS', 'Nx': 'NX', 'Es': 'ES', 'Rx': 'RX', 'Ux': 'UX', 'Gx': 'GX', 'Ls': 'LS',
+            'Rav4': 'RAV4', 'Cr-V': 'CR-V', 'Crv': 'CR-V', 'Hr-V': 'HR-V',
+            'Es 350': 'ES', 'Es350': 'ES', 'Es 300H': 'ES',
+            'Rx 350': 'RX', 'Rx350': 'RX',
+            'Lx 570': 'LX', 'Lx 600': 'LX',
+            'Is 300': 'IS', 'Is 350': 'IS',
+        }
+        df_norm['model_name'] = df_norm['model_name'].replace(upper_models)
+
+    # 6. Extension / Trim standardization (safely merges both 'extension_clean' and 'extension')
+    if 'extension_clean' in df_norm.columns and 'extension' in df_norm.columns:
+        combined_ext = df_norm['extension_clean'].replace({'': np.nan, 'Unknown': np.nan, 'Other': np.nan}).combine_first(df_norm['extension'])
+        df_norm['extension_clean'] = combined_ext.apply(master_extension_cleaner)
+    elif 'extension_clean' in df_norm.columns:
+        df_norm['extension_clean'] = df_norm['extension_clean'].apply(master_extension_cleaner)
+    elif 'extension' in df_norm.columns:
+        df_norm['extension_clean'] = df_norm['extension'].apply(master_extension_cleaner)
+    else:
+        df_norm['extension_clean'] = 'Other'
+
+    # 7. Numeric cleaning (mileage, year, seats, cylinders, engine_size)
+    if 'mileage' in df_norm.columns:
+        df_norm['mileage'] = df_norm['mileage'].apply(clean_numeric_string).fillna(0.0)
+
+    for col in ['year', 'seats']:
+        if col in df_norm.columns:
+            df_norm[col] = pd.to_numeric(df_norm[col], errors='coerce')
+
+    if 'cylinders' in df_norm.columns:
+        extracted = df_norm['cylinders'].astype(str).str.extract(r'(\d+)')[0]
+        cyl_num = pd.to_numeric(extracted, errors='coerce')
+        df_norm['cylinders'] = cyl_num.replace(0, np.nan)
+
+    if 'engine_size' in df_norm.columns:
+        eng_num = df_norm['engine_size'].apply(clean_numeric_string)
+        df_norm['engine_size'] = eng_num.replace(0.0, np.nan)
+
+    return df_norm
+
+
+def clean_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Training-time cleaning: applies shared normalization, drops incomplete rows,
+    and removes price/mileage/year outliers.
+    """
+    df_clean = df.copy()
+
+    # 1. Drop rows missing essential targets/identifiers
+    essential_cols = [col for col in ['brand', 'model_name', 'price'] if col in df_clean.columns]
+    if essential_cols:
+        df_clean = df_clean.dropna(subset=essential_cols)
+
+    # 2. Drop rows missing core technical features
+    tech_columns = ['year', 'fuel', 'gear', 'condition', 'engine_size', 'mileage', 'cylinders', 'drivetrain']
+    available_tech_cols = [col for col in tech_columns if col in df_clean.columns]
+    if available_tech_cols:
+        missing_tech_count = df_clean[available_tech_cols].isnull().sum(axis=1)
+        df_clean = df_clean[missing_tech_count == 0]
+
+    # 3. Apply shared feature normalization
+    df_clean = normalize_car_features(df_clean)
+
+    # 4. Outlier Filtering
+    if 'price' in df_clean.columns:
+        df_clean['price'] = pd.to_numeric(df_clean['price'], errors='coerce')
+        df_clean = df_clean[(df_clean['price'] >= 10000) & (df_clean['price'] <= 1500000)]
+
+    if 'mileage' in df_clean.columns:
+        df_clean = df_clean[df_clean['mileage'] < 250000]
+
+    if 'year' in df_clean.columns:
+        df_clean = df_clean[df_clean['year'] >= 2016]
+
+    return df_clean
+
+
+def create_preprocessor():
+    """Creates the transformation pipeline with median imputation for numerics."""
+    categorical_features = [
+        'brand', 'model_name', 'exterior_color', 'interior_color',
+        'origin', 'fuel', 'gear', 'condition',
+        'drivetrain', 'extension_clean'
+    ]
+    numerical_features = ['year', 'mileage', 'seats', 'cylinders', 'engine_size']
+
+    cat_pipe = Pipeline(steps=[
+        ('imputer', SimpleImputer(strategy='constant', fill_value='Unknown')),
+        ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False))
+    ])
+
+    num_pipe = Pipeline(steps=[
+        ('imputer', SimpleImputer(strategy='median')),
+        ('scaler', RobustScaler())
+    ])
+
+    return ColumnTransformer(transformers=[
+        ('num', num_pipe, numerical_features),
+        ('cat', cat_pipe, categorical_features)
+    ])
