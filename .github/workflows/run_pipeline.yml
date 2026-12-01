@@ -18,8 +18,8 @@ jobs:
       - name: Install Dependencies
         run: pip install -r requirements.txt
 
-      # 1. Clean MongoDB Duplicates & Train Cumulative Leak-Free Model
-      - name: Clean Duplicates & Train Cumulative Model
+      # 1. Train Cumulative Leak-Free Model
+      - name: Train Cumulative Model
         id: run_pipeline
         env:
           MONGO_URI: ${{ secrets.MONGO_URI }}
@@ -31,7 +31,6 @@ jobs:
           DAGSHUB_USER_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
           DAGSHUB_CLIENT_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
         run: |
-          python cleanup_once.py
           python -m src.trainer
           if [ -f "models/car_price_model.pkl" ]; then
             echo "trained=true" >> $GITHUB_OUTPUT
@@ -42,5 +41,3 @@ jobs:
       # 2. Run Pytest Suite on New Artifacts
       - name: Run Pytest
         run: pytest tests/
-
-      # --- DEPLOYMENT PAUSED FOR ONE RUN UNTIL YOU VERIFY v9 vs v2 IN DAGSHUB ---
