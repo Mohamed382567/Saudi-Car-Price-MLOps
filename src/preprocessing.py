@@ -114,7 +114,7 @@ def normalize_car_features(df: pd.DataFrame) -> pd.DataFrame:
             .str.lower()
         )
 
-    # 3. Brand synonyms & acronyms (fixes Mercedes-Benz vs Mercedes, Gcc vs GCC, mojibake MG, etc.)
+    # 3. Brand synonyms & acronyms
     if 'brand' in df_norm.columns:
         brand_map = {
             'Bmw': 'BMW',
@@ -129,7 +129,7 @@ def normalize_car_features(df: pd.DataFrame) -> pd.DataFrame:
         df_norm['brand'] = df_norm['brand'].replace(brand_map)
 
     if 'origin' in df_norm.columns:
-        origin_map = {'Gcc': 'GCC', 'Usa': 'USA', 'Us': 'USA'}
+        origin_map = {'Gcc': 'GCC', 'Gulf': 'GCC', 'Usa': 'USA', 'Us': 'USA'}
         df_norm['origin'] = df_norm['origin'].replace(origin_map)
 
     if 'gear' in df_norm.columns:
@@ -145,6 +145,8 @@ def normalize_car_features(df: pd.DataFrame) -> pd.DataFrame:
             .str.upper()
             .replace({
                 '4X4': '4WD',
+                'DOUBLE (4X4)': '4WD',
+                'DOUBLE': '4WD',
                 'ALL WHEEL DRIVE': 'AWD',
                 'FRONT WHEEL DRIVE': 'FWD',
                 'REAR WHEEL DRIVE': 'RWD'
@@ -160,7 +162,7 @@ def normalize_car_features(df: pd.DataFrame) -> pd.DataFrame:
                 'Silver Gray': 'Silver Grey'
             })
 
-    # 5. Model Name standardization (upper acronyms + trim-stripped variants like ES 350 -> ES)
+    # 5. Model Name standardization
     if 'model_name' in df_norm.columns:
         upper_models = {
             'Lx': 'LX', 'Is': 'IS', 'Nx': 'NX', 'Es': 'ES', 'Rx': 'RX', 'Ux': 'UX', 'Gx': 'GX', 'Ls': 'LS',
@@ -172,7 +174,7 @@ def normalize_car_features(df: pd.DataFrame) -> pd.DataFrame:
         }
         df_norm['model_name'] = df_norm['model_name'].replace(upper_models)
 
-    # 6. Extension / Trim standardization (safely merges both 'extension_clean' and 'extension')
+    # 6. Extension / Trim standardization
     if 'extension_clean' in df_norm.columns and 'extension' in df_norm.columns:
         combined_ext = df_norm['extension_clean'].replace({'': np.nan, 'Unknown': np.nan, 'Other': np.nan}).combine_first(df_norm['extension'])
         df_norm['extension_clean'] = combined_ext.apply(master_extension_cleaner)
@@ -183,7 +185,7 @@ def normalize_car_features(df: pd.DataFrame) -> pd.DataFrame:
     else:
         df_norm['extension_clean'] = 'Other'
 
-    # 7. Numeric cleaning (mileage, year, seats, cylinders, engine_size)
+    # 7. Numeric cleaning (preserve 0 for Electric cars in cylinders & engine_size)
     if 'mileage' in df_norm.columns:
         df_norm['mileage'] = df_norm['mileage'].apply(clean_numeric_string).fillna(0.0)
 
@@ -191,14 +193,20 @@ def normalize_car_features(df: pd.DataFrame) -> pd.DataFrame:
         if col in df_norm.columns:
             df_norm[col] = pd.to_numeric(df_norm[col], errors='coerce')
 
+    is_electric = (
+        df_norm['fuel'].astype(str).str.lower().eq('electric')
+        if 'fuel' in df_norm.columns
+        else pd.Series(False, index=df_norm.index)
+    )
+
     if 'cylinders' in df_norm.columns:
         extracted = df_norm['cylinders'].astype(str).str.extract(r'(\d+)')[0]
         cyl_num = pd.to_numeric(extracted, errors='coerce')
-        df_norm['cylinders'] = cyl_num.replace(0, np.nan)
+        df_norm['cylinders'] = np.where(is_electric, cyl_num.fillna(0), cyl_num.replace(0, np.nan))
 
     if 'engine_size' in df_norm.columns:
         eng_num = df_norm['engine_size'].apply(clean_numeric_string)
-        df_norm['engine_size'] = eng_num.replace(0.0, np.nan)
+        df_norm['engine_size'] = np.where(is_electric, eng_num.fillna(0.0), eng_num.replace(0.0, np.nan))
 
     return df_norm
 
