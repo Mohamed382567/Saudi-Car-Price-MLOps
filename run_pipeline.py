@@ -69,7 +69,7 @@ async def start_mlops_pipeline():
     else:
         print("✅ Skipping migration: Database already populated.")
 
-    print("🕷️ Step 3: Checking Syarah.com for new listings...")
+    print("🕷️ Step 3: Checking for new listings...")
     await run_phase1(pages=12)
 
     print("🔍 Step 4: Fetching technical details for new entries...")
