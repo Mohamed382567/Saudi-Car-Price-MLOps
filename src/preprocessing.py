@@ -1,152 +1,183 @@
+import sqlite3
 import pandas as pd
-import numpy as np
-import re
-from sklearn.preprocessing import OneHotEncoder, RobustScaler
-from sklearn.compose import ColumnTransformer
-from sklearn.pipeline import Pipeline
-from sklearn.impute import SimpleImputer
+import os
+from pymongo import MongoClient
+from dotenv import load_dotenv
 
-import re
+load_dotenv() 
+APP_ENV = os.getenv("APP_ENV", "local")
+MONGO_URI = os.getenv("MONGO_URI")
 
-def master_extension_cleaner(text):
-    """ Standardize car trims based on keywords using whole-word matching. """
-    text = str(text).lower().replace('\t', ' ').strip()
+# Local Path
+DB_PATH = os.path.join('database', 'cars_warehouse.db')
 
-    # heplper function for the full words only
-    def contains_word(word_list, target_text):
-        for word in word_list:
-            if re.search(r'\b' + re.escape(word) + r'\b', target_text):
-                return True
-        return False
+def get_mongo_db():
+    """Returns the MongoDB database object if in cloud mode."""
+    if not MONGO_URI:
+        raise ValueError("MONGO_URI environment variable is not set!")
+    client = MongoClient(MONGO_URI)
+    return client.saudi_cars_db
 
-    # 1. Performance & Sport
-    if contains_word(['sport', 'rs', 'gt', 'performance', 'amg', '63', 'f-sport', 'f sport', 'n line', 'srt', 'skyactive g', 'skyactiv'], text):
-        return 'Sport/Performance'
+def init_db():
+    """Initializes the SQLite database. (Used locally only)"""
+    if APP_ENV == "cloud":
+        print("ℹ️ Skipping SQLite init: Using MongoDB Atlas in the cloud.")
+        return
 
-    # 2. Offroad & 4x4
-    if contains_word(['4x4', '4wd', 'double', 'sahara', 'unlimited', 'willys', 'jk', 'z71', 'at4', 'adventure', 'txl', 'gxr', 'vxr', 'gx', 'fj cruiser', 'جي كي'], text):
-        return 'Offroad/4x4'
-
-    # 3. Hybrid & Electric 
-    if contains_word(['hybrid', 'hev', 'phev', 'h ', 'electric', 'ev'], text):
-        return 'Hybrid'
-
-    # 4. Full Option & Luxury
-    full_keywords = ['premium', 'full', 'elite', 'limited', 'platinum', 'signature', 'royal', 'vip',
-                     'calligraphy', 'titanium', 'prestige', 'vx', 'sl', 'le', 'grande', 'diamond',
-                     'black ed', 'grand touring', 'high line', 'ليمتد', 'فل']
-    if contains_word(full_keywords, text):
-        return 'Full Option'
-
-    # 5. Mid Option & Comfort
-    mid_keywords = ['smart', 'mid', 'comfort', 'classic', 'se', 'sv', 'sr', 'ex', 'gle', 'gls',
-                    'sel', 'trend', 'exclusive', 'design', 'hl', 'semi']
-    if contains_word(mid_keywords, text):
-        return 'Mid Option'
-
-    # 6. Standard & Economy
-    std_keywords = ['basic', 'fleet', 'gl', 'bse', 's', 'l', 'core', 'lx', 'ls', 'dx', 'xli', 'y',
-                    'base', 'std', 'xe', 'xl', 'dlx', 'cargo', 'van', 'بضاعة', 'ثلاجة', 'ركاب']
-    if contains_word(std_keywords, text):
-        return 'Standard'
-
-    # 7. Specific Luxury/Engine Codes (Regex for codes like V6, G500, etc.)
-    if re.search(r'\b\w?\d{3,}\w?\b', text) and len(text) < 8:
-        return text.upper()
-
-    return 'Other'
-
-def clean_numeric_string(value):
-    """ Extracts numbers from strings (e.g., '100,000 KM' -> 100000.0). """
-    if value is None or value == '': return 0.0
-    cleaned = re.sub(r'[^\d.]', '', str(value))
-    try:
-        return float(cleaned)
-    except ValueError:
-        return 0.0
-
-def clean_dataframe(df):
-    """
-    Applies cleaning, handles missing data precisely, and removes outliers.
-    """
-    df_clean = df.copy()
+    os.makedirs('database', exist_ok=True)
+    schema_path = os.path.join('database', 'schema.sql')
     
-    # --- NEW ADDITION: MISSING DATA HANDLING ---
-    
-    # 1. Level 1: "Ghost Cars" (Absolute minimum required)
-    # If we don't know the brand, model, or price, it's useless. Drop it.
-    essential_cols = [col for col in ['brand', 'model_name', 'price'] if col in df_clean.columns]
-    if essential_cols:
-        df_clean = df_clean.dropna(subset=essential_cols)
+    if not os.path.exists(schema_path):
+        print(f"❌ Error: {schema_path} not found!")
+        return
 
-    # 2. Level 2: "Major Nulls" (Too many missing technical details)
-    # These are cars that exist but have mostly empty cells, which ruins training.
-    tech_columns = ['year', 'fuel', 'gear', 'condition', 'engine_size', 'mileage', 'cylinders', 'drivetrain']
-    available_tech_cols = [col for col in tech_columns if col in df_clean.columns]
-    
-    if available_tech_cols:
-        # Count how many of these core technical features are missing (null) per row
-        missing_tech_count = df_clean[available_tech_cols].isnull().sum(axis=1)
+    with sqlite3.connect(DB_PATH) as conn:
+        with open(schema_path, 'r') as f:
+            conn.executescript(f.read())
+    print("✅ Local SQLite database initialized successfully.")
+
+def insert_stage1_data(all_data):
+    """Inserts Phase 1 links. Deduplicates by URL and injects is_trained=0 natively."""
+    if APP_ENV == "cloud":
+        db = get_mongo_db()
+        for item in all_data:
+            # FIX: Injected "is_trained": 0 directly on insert to catch new arrivals
+            db.cars.update_one(
+                {"url": item['Link']},
+                {"$setOnInsert": {
+                    "price": item['Price'], 
+                    "full_text": item['Full_Text'],
+                    "scraped_at": pd.Timestamp.now(),
+                    "is_trained": 0 
+                }},
+                upsert=True
+            )
+        print(f"✅ Cloud Phase 1: {len(all_data)} links processed via MongoDB.")
+    else:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        for item in all_data:
+            cursor.execute('''
+                INSERT OR IGNORE INTO raw_cars (url, price, full_text, is_trained)
+                VALUES (?, ?, ?, 0)
+            ''', (item['Link'], item['Price'], item['Full_Text']))
+        conn.commit()
+        conn.close()
+        print(f"✅ Local Phase 1: {len(all_data)} links processed via SQLite.")
+
+def get_links_to_scrape():
+    """Returns URLs where brand info is missing."""
+    if APP_ENV == "cloud":
+        db = get_mongo_db()
+        cursor = db.cars.find({"brand": {"$exists": False}}, {"url": 1})
+        return [doc['url'] for doc in cursor]
+    else:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute("SELECT url FROM raw_cars WHERE brand IS NULL")
+        links = [row[0] for row in cursor.fetchall()]
+        conn.close()
+        return links
+
+def update_car_details(url, details):
+    """Updates car record with full technical features."""
+    if APP_ENV == "cloud":
+        db = get_mongo_db()
+        db.cars.update_one({"url": url}, {"$set": details})
+    else:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        query = '''
+            UPDATE raw_cars SET 
+            brand = ?, model_name = ?, year = ?, exterior_color = ?, 
+            interior_color = ?, origin = ?, fuel = ?, gear = ?, 
+            cylinders = ?, condition = ?, engine_size = ?, mileage = ?, 
+            drivetrain = ?, seats = ?, extension_clean = ?
+            WHERE url = ?
+        '''
+        cursor.execute(query, (
+            details.get('brand'), details.get('model_name'), details.get('year'),
+            details.get('exterior_color'), details.get('interior_color'), 
+            details.get('origin'), details.get('fuel'), details.get('gear'),
+            details.get('cylinders'), details.get('condition'), details.get('engine_size'),
+            details.get('mileage'), details.get('drivetrain'), details.get('seats'),
+            details.get('extension_clean'), url
+        ))
+        conn.commit()
+        conn.close()
+
+def migrate_csv_to_sql(csv_path):
+    """Migrates legacy CSV data into the active database (SQLite or MongoDB)."""
+    if not os.path.exists(csv_path):
+        print(f"⚠️ Warning: {csv_path} not found. Skipping migration.")
+        return
         
-        # Rule: If a car is missing MORE THAN 0 of these key features, drop it.
-        # Level 3 (Minor Nulls): If missing <= 0, keep it and let SimpleImputer handle it later.
-        MAX_ALLOWED_MISSING = 0
-        df_clean = df_clean[missing_tech_count <= MAX_ALLOWED_MISSING]
-        # This is the best desicion to not allow any null value so it don't affect the data badly and then affects accuracy of the model.
-    # ----------------------------------------------------------------------
+    df = pd.read_csv(csv_path)
+    mapping = {
+        'URL': 'url', 'Brand': 'brand', 'Model_Name': 'model_name', 'Year': 'year',
+        'Exterior_Color': 'exterior_color', 'Interior_Color': 'interior_color',
+        'Origin': 'origin', 'Fuel': 'fuel', 'Gear': 'gear', 'Cylinders': 'cylinders',
+        'Condition': 'condition', 'Engine_Size': 'engine_size', 'Mileage': 'mileage',
+        'Drivetrain': 'drivetrain', 'Seats': 'seats', 'Cash_Price': 'price', 
+        'Extension': 'extension_clean'
+    }
+    
+    available_cols = [col for col in mapping.keys() if col in df.columns]
+    df_refined = df[available_cols].rename(columns=mapping)
+    df_refined['is_trained'] = 1
+    
+    if APP_ENV == "cloud":
+        db = get_mongo_db()
+        records = df_refined.to_dict(orient='records')
+        if records:
+            db.cars.insert_many(records)
+            print(f"✅ Migrated {len(records)} records to MongoDB Atlas.")
+    else:
+        with sqlite3.connect(DB_PATH) as conn:
+            df_refined.to_sql('raw_cars', conn, if_exists='append', index=False)
+        print(f"✅ Migrated {len(df_refined)} records to Local SQLite.")
 
-    # 1. Textual Cleaning (Extension) - Using your original logic and name
-    if 'extension_clean' in df_clean.columns:
-        df_clean['extension_clean'] = df_clean['extension_clean'].apply(master_extension_cleaner)
-    
-    # 2. Convert to numeric for outlier filtering
-    if 'mileage' in df_clean.columns:
-        df_clean['mileage'] = df_clean['mileage'].apply(clean_numeric_string)
-    
-    for col in ['year', 'seats']:
-        if col in df_clean.columns:
-            df_clean[col] = pd.to_numeric(df_clean[col], errors='coerce').fillna(0)
+def get_untrained_count():
+    """Returns the number of records where is_trained = 0 or missing (Hybrid)."""
+    if APP_ENV == "cloud":
+        db = get_mongo_db()
+        # FIX: Robust querying to look for explicit 0 or completely omitted fields
+        return db.cars.count_documents({
+            "$or": [
+                {"is_trained": 0},
+                {"is_trained": {"$exists": False}}
+            ]
+        })
+    else:
+        if not os.path.exists(DB_PATH): return 0
+        with sqlite3.connect(DB_PATH) as conn:
+            cursor = conn.cursor()
+            return cursor.execute("SELECT COUNT(*) FROM raw_cars WHERE is_trained = 0").fetchone()[0]
 
-    # ---  CYLINDERS CLEANING ---
-    if 'cylinders' in df_clean.columns:
-        # Step 1: Extract only digits using Regex (Notebook logic)
-        df_clean['cylinders'] = df_clean['cylinders'].astype(str).str.extract(r'(\d+)')
-        # Step 2: Convert to numeric and fill NaN
-        df_clean['cylinders'] = pd.to_numeric(df_clean['cylinders'], errors='coerce').fillna(0)
-        
-    # --- 3. OUTLIER HANDLING (Notebook Logic) ---
-    
-    # Handle Mileage outliers: Keep cars below 250k KM
-    if 'mileage' in df_clean.columns:
-        df_clean = df_clean[df_clean['mileage'] < 250000]
-        
-    # Handle Year outliers: Keep cars from 2016 onwards
-    if 'year' in df_clean.columns:
-        df_clean = df_clean[df_clean['year'] >= 2016]
-        
-    # Price/Luxury: Keeping high values as per your decision to preserve luxury data
-    
-    return df_clean
+def get_total_count():
+    """Returns the total number of car records (Hybrid)."""
+    if APP_ENV == "cloud":
+        db = get_mongo_db()
+        return db.cars.count_documents({})
+    else:
+        if not os.path.exists(DB_PATH): return 0
+        with sqlite3.connect(DB_PATH) as conn:
+            cursor = conn.cursor()
+            return cursor.execute("SELECT COUNT(*) FROM raw_cars").fetchone()[0]
 
-def create_preprocessor():
-    """ Creates the transformation pipeline. """
-    categorical_features = [
-        'brand', 'model_name', 'exterior_color', 'interior_color', 
-        'origin', 'fuel', 'gear',  'condition', 
-        'drivetrain', 'extension_clean'
-    ]
-    numerical_features = ['year', 'mileage', 'seats','cylinders','engine_size']
-    
-    cat_pipe = Pipeline(steps=[
-        ('imputer', SimpleImputer(strategy='constant', fill_value='Unknown')),
-        ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False))
-    ])
-    
-    num_pipe = Pipeline(steps=[
-        ('scaler', RobustScaler())
-    ])
-    
-    return ColumnTransformer(transformers=[
-        ('num', num_pipe, numerical_features),
-        ('cat', cat_pipe, categorical_features)
-    ])
+def is_db_empty():
+    """Checks if the active database has no data (Hybrid)."""
+    return get_total_count() == 0
+
+def mark_as_trained():
+    """Marks only current untrained data as active after tuning phase."""
+    if APP_ENV == "cloud":
+        db = get_mongo_db()
+        db.cars.update_many(
+            {"$or": [{"is_trained": 0}, {"is_trained": {"$exists": False}}]}, 
+            {"$set": {"is_trained": 1}}
+        )
+    else:
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("UPDATE raw_cars SET is_trained = 1 WHERE is_trained = 0")
+    print("✅ All target records safely marked as trained.")
